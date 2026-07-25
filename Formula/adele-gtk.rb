@@ -7,15 +7,17 @@
 # D-Bus transport are unavailable, so we build the crate's `--no-default-features`
 # fallback: GTK4 only, with a Label-based view and the WebSocket transport.
 #
-# The upstream Cargo.toml depends on the sibling `../desktop-assistant` checkout
-# via path deps; since Homebrew builds each repo in isolation, we rewrite those
-# to pinned git deps before building.
+# The upstream Cargo.toml depends on sibling `../desktop-assistant` and
+# `../voice` checkouts via path deps; since Homebrew builds each repo in
+# isolation, we rewrite those to git deps tracking `main` before building.
+# (Pre-release: trades reproducibility for "always latest" until we start
+# tagging releases.)
 class AdeleGtk < Formula
   desc "GTK4 desktop client for the Adelie desktop assistant"
   homepage "https://github.com/adelie-ai/adele-gtk"
-  url "https://github.com/adelie-ai/adele-gtk.git",
-      revision: "470277758733f4101563e5711b09850fbbab9c12"
-  version "0.1.0"
+  # Pre-release: no stable `url`/`revision`/`version` yet. The formula is
+  # head-only — `brew install adele-gtk` always builds from the current main
+  # tip of the gtk repo and the two sibling repos (see install below).
   license "AGPL-3.0-or-later"
   head "https://github.com/adelie-ai/adele-gtk.git", branch: "main"
 
@@ -24,6 +26,10 @@ class AdeleGtk < Formula
   depends_on "rust" => :build
 
   depends_on "gtk4"
+  # Silero VAD (transitive dep via adele-voice-vad-silero -> ort). On
+  # x86_64-apple-darwin, `ort` 2.0-rc has no prebuilt download, so we link
+  # against Homebrew's onnxruntime via ORT_LIB_LOCATION below.
+  depends_on "onnxruntime"
 
   on_linux do
     # webkitgtk-6.0 (embedded web view) + D-Bus transport are the default-feature
@@ -31,28 +37,33 @@ class AdeleGtk < Formula
     depends_on "webkitgtk"
   end
 
-  # Pin the shared desktop-assistant crates to a known-good revision (matches the
-  # adelie-daemon formula). Keep these in sync if you bump the daemon pin.
-  DESKTOP_ASSISTANT_REV = "8421933c0dcb76d66e9f63b7942d9a1d11b683d7"
-
   def install
-    # Rewrite the local path deps to pinned git deps so the build is hermetic.
-    da_git = 'git = "https://github.com/adelie-ai/desktop-assistant.git"'
+    # Pre-release: track main on the sibling repos rather than pinning a SHA.
+    # Trades reproducibility for "always latest", which is what we want until
+    # we start tagging releases.
+    da_branch = 'git = "https://github.com/adelie-ai/desktop-assistant.git"' \
+                "\nbranch = \"main\""
+    voice_branch = 'git = "https://github.com/adelie-ai/voice.git"' \
+                   "\nbranch = \"main\""
     inreplace "Cargo.toml" do |s|
-      s.gsub!(
-        'path = "../desktop-assistant/crates/client-common"',
-        "#{da_git}\nrev = \"#{DESKTOP_ASSISTANT_REV}\"",
-      )
-      s.gsub!(
-        'path = "../desktop-assistant/crates/api-model"',
-        "#{da_git}\nrev = \"#{DESKTOP_ASSISTANT_REV}\"",
-      )
+      s.gsub!('path = "../desktop-assistant/crates/client-common"', da_branch)
+      s.gsub!('path = "../desktop-assistant/crates/api-model"', da_branch)
+      s.gsub!('path = "../voice/crates/module"', voice_branch)
+      s.gsub!('path = "../voice/crates/vad-silero"', voice_branch)
+      s.gsub!('path = "../voice/crates/stt-whisper"', voice_branch)
+      s.gsub!('path = "../voice/crates/client-voice"', voice_branch)
     end
 
     # macOS lacks WebKitGTK 6.0 and the D-Bus transport; build the crate's
     # `--no-default-features` fallback (GTK4 only, Label view, WebSocket transport).
     args = ["--root", prefix, "--path", "."]
     args << "--no-default-features" if OS.mac?
+
+    # Point `ort` at Homebrew's onnxruntime instead of downloading prebuilts
+    # (no x86_64-apple-darwin prebuilt exists for ort 2.0-rc). Homebrew ships
+    # the dynamic lib (libonnxruntime.dylib) only, so opt into dynamic linking.
+    ENV["ORT_LIB_LOCATION"] = Formula["onnxruntime"].opt_lib.to_s
+    ENV["ORT_PREFER_DYNAMIC_LINK"] = "1"
 
     # Not --locked: rewriting the deps invalidates the committed lockfile, so let
     # cargo re-resolve against the git source.
