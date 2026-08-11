@@ -21,8 +21,15 @@
 # isolation, so those siblings are staged next to the source (see SIBLINGS). We
 # reproduce the expected layout rather than rewriting the deps, so the crate's
 # `[patch]` block — which collapses mcp-core to a single source — keeps working
-# untouched. Only three siblings are needed: the ffi crate's built-in MCP servers
-# are default-OFF, so none of the `*-mcp` repos enter the graph.
+# untouched. Same approach as adele-tui's formula.
+#
+# Every `path = "../<repo>"` in the graph needs a resource here, INCLUDING the
+# optional ones. Cargo loads the manifest of every declared path dependency
+# while building the resolve, whether or not the feature that activates it is
+# on. An absent directory fails the build outright with "failed to read
+# ../<repo>/Cargo.toml" before a single crate compiles. So all nine of the ffi
+# crate's `optional = true` `*-mcp` siblings must be staged, and not only the
+# four this formula actually compiles in.
 class AdeleMac < Formula
   desc "Native macOS SwiftUI client for the Adelie desktop assistant"
   homepage "https://github.com/adelie-ai/adele-mac"
@@ -37,14 +44,26 @@ class AdeleMac < Formula
   # Package.swift declares platforms: [.macOS(.v14)]. Linux is not a target here.
   depends_on macos: :sonoma
 
-  # Sibling checkouts the Rust core path-deps. The ffi crate takes
-  # `client-common` with the `mcp-host` feature but compiles in NO built-in MCP
-  # servers by default, so the `*-mcp` repos are deliberately absent here.
+  # Sibling checkouts the Rust core path-deps. The first four carry the reducer
+  # and the transport; `fileio`/`terminal`/`tasks`/`web` are the built-in MCP
+  # servers this formula compiles in (see CORE_FEATURES); the remaining five are
+  # the ffi crate's other optional servers, staged for manifest resolution only.
+  # Keep in step with the `path = "../<repo>"` deps in
+  # client-ui-common/ffi/Cargo.toml.
   SIBLINGS = %w[
     client-ui-common
     desktop-assistant
     mcp-core
     voice
+    fileio-mcp
+    geocode-mcp
+    internet-radio-mcp
+    openstreetmap-mcp
+    skills-mcp
+    tasks-mcp
+    terminal-mcp
+    weather-forecast-mcp
+    web-mcp
   ].freeze
 
   SIBLINGS.each do |repo|
@@ -52,6 +71,16 @@ class AdeleMac < Formula
       url "https://github.com/adelie-ai/#{repo}.git", branch: "main"
     end
   end
+
+  # Built-in MCP servers compiled into the core and hosted in-process, so a
+  # fresh install has fileio/terminal/tasks/web without the user configuring a
+  # single subprocess. The ffi crate's own cargo default is EMPTY, because
+  # adele-kde links the same cdylib and its build must stay unchanged; opting in
+  # is therefore the client's job. Upstream's justfile makes the same choice for
+  # a Mac build (`mcp_default_features := "builtin-core"`), and this matches it.
+  # The wider set (weather, radio, openstreetmap, geocode, skills) stays off:
+  # `builtin-extras` is a per-user preference, not a distribution default.
+  CORE_FEATURES = "builtin-core"
 
   def install
     # Relocate the source one level down so the core's `../<sibling>` deps
@@ -73,7 +102,8 @@ class AdeleMac < Formula
     # binary target. (Args are spliced so the formula linter's
     # "use std_cargo_args" pattern-match doesn't misfire on a legitimate
     # library build.)
-    core_build_args = ["build", "--release", "-p", "client-ui-ffi"]
+    core_build_args = ["build", "--release", "-p", "client-ui-ffi",
+                       "--features", CORE_FEATURES]
     cd core do
       system "cargo", *core_build_args
     end
@@ -87,9 +117,15 @@ class AdeleMac < Formula
     dylib = core/"target/release/libadele_client_core.dylib"
 
     # 2. The SwiftUI app, linked against the core just built.
+    # `--disable-sandbox` is required, not a shortcut: SwiftPM compiles
+    # Package.swift inside its own `sandbox-exec`, and Homebrew has already put
+    # the install in a sandbox. macOS refuses the nested `sandbox_apply`, and
+    # SwiftPM reports the denial as "Invalid manifest" — a message that points
+    # nowhere near the cause. Nothing is loosened by this: the Homebrew sandbox
+    # is still the one in force.
     cd src do
       ENV["ADELE_CORE_LIB_DIR"] = (core/"target/release").to_s
-      system "swift", "build", "-c", "release", "--product", "AdeleMac"
+      system "swift", "build", "-c", "release", "--disable-sandbox", "--product", "AdeleMac"
     end
 
     # 3. Assemble the .app. Mirrors upstream scripts/build-app.sh: the dylib is
@@ -149,6 +185,9 @@ class AdeleMac < Formula
 
       The app talks to a running adelie-daemon over WebSocket. Install and start
       `adelie-daemon` separately, or point it at a remote one.
+
+      The core set of MCP servers (fileio, terminal, tasks, web) is compiled in
+      and hosted in-process, so it needs no separate install or configuration.
 
       Built locally and therefore unsigned — that is fine for a self-built app
       (no quarantine attribute, so no Gatekeeper prompt). A future signed,
