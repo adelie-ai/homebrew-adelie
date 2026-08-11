@@ -1,2 +1,5 @@
 .DS_Store
 *.bottle.tar.gz
+
+# Agent worktrees live here; never commit them.
+.worktrees/
