@@ -125,8 +125,10 @@ class AdeleTui < Formula
   end
 
   test do
-    # `adele --help` exits non-zero (clap treats it as an unexpected argument in
-    # some builds), so assert on the output rather than the exit status.
-    assert_match "adele", shell_output("#{bin}/adele --help 2>&1", 2)
+    # `--help` exits 0. The second argument to `shell_output` is the status it
+    # asserts, not a hint, so pinning the wrong one fails the test whatever the
+    # binary prints. stderr is folded in because the client warns there when no
+    # Secret Service is reachable, which is every macOS machine.
+    assert_match "adele", shell_output("#{bin}/adele --help 2>&1")
   end
 end
