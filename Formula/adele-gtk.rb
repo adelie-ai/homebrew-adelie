@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
-# GTK4 desktop client for the Adelie assistant.
+# GTK4 desktop client for the Adelie assistant. Linux only.
 #
-# On Linux the default build uses GTK4 + WebKitGTK 6.0 (embedded web view), the
-# D-Bus transport, and the XDG settings portal. On macOS, WebKitGTK 6.0 and the
-# D-Bus transport are unavailable, so we build the crate's `--no-default-features`
-# fallback: GTK4 only, with a Label-based view and the WebSocket transport.
+# The build uses GTK4 + WebKitGTK 6.0 (embedded web view), the D-Bus transport,
+# and the XDG settings portal. macOS has its own native client, `adele-mac`;
+# this formula does not build there rather than offer a lesser GTK client
+# alongside it.
 #
 # The upstream Cargo.toml depends on sibling `../desktop-assistant` and
 # `../voice` checkouts via path deps; since Homebrew builds each repo in
@@ -21,21 +21,23 @@ class AdeleGtk < Formula
   license "AGPL-3.0-or-later"
   head "https://github.com/adelie-ai/adele-gtk.git", branch: "main"
 
-  depends_on "cmake" => :build       # aws-lc-rs / ring crypto provider
+  depends_on "cmake" => :build # aws-lc-rs / ring crypto provider
   depends_on "pkg-config" => :build
   depends_on "rust" => :build
 
   depends_on "gtk4"
-  # Silero VAD (transitive dep via adele-voice-vad-silero -> ort). On
-  # x86_64-apple-darwin, `ort` 2.0-rc has no prebuilt download, so we link
-  # against Homebrew's onnxruntime via ORT_LIB_LOCATION below.
+  # macOS is served by the native `adele-mac` client, not by a reduced GTK
+  # build. Declining the platform also keeps onnxruntime and its dependents off
+  # a Mac, since this client is the only thing that reaches them there.
+  depends_on :linux
+  # Silero VAD and Kokoro TTS reach ort (ONNX Runtime) through the voice module,
+  # and this client also path-deps adele-voice-vad-silero directly. Homebrew's
+  # sandbox blocks ort-sys from downloading its own prebuilt, so the build links
+  # Homebrew's copy via ORT_LIB_LOCATION below.
   depends_on "onnxruntime"
-
-  on_linux do
-    # webkitgtk-6.0 (embedded web view) + D-Bus transport are the default-feature
-    # build. webkitgtk itself is Linux-only in homebrew-core.
-    depends_on "webkitgtk"
-  end
+  # webkitgtk-6.0 (embedded web view) + D-Bus transport are the default-feature
+  # build.
+  depends_on "webkitgtk"
 
   def install
     # Pre-release: track main on the sibling repos rather than pinning a SHA.
@@ -54,52 +56,36 @@ class AdeleGtk < Formula
       s.gsub!('path = "../voice/crates/client-voice"', voice_branch)
     end
 
-    # macOS lacks WebKitGTK 6.0 and the D-Bus transport; build the crate's
-    # `--no-default-features` fallback (GTK4 only, Label view, WebSocket transport).
     args = ["--root", prefix, "--path", "."]
-    args << "--no-default-features" if OS.mac?
 
-    # Point `ort` at Homebrew's onnxruntime instead of downloading prebuilts
-    # (no x86_64-apple-darwin prebuilt exists for ort 2.0-rc). Homebrew ships
-    # the dynamic lib (libonnxruntime.dylib) only, so opt into dynamic linking.
-    ENV["ORT_LIB_LOCATION"] = Formula["onnxruntime"].opt_lib.to_s
+    # Point `ort` at Homebrew's onnxruntime instead of letting its build script
+    # fetch a prebuilt, which the sandbox forbids. Homebrew ships the dynamic
+    # library only, hence the dynamic-link preference.
+    ENV["ORT_LIB_LOCATION"] = formula_opt_lib("onnxruntime").to_s
     ENV["ORT_PREFER_DYNAMIC_LINK"] = "1"
 
     # Not --locked: rewriting the deps invalidates the committed lockfile, so let
     # cargo re-resolve against the git source.
     system "cargo", "install", *args
 
-    # Desktop entry + icon are XDG (Linux) concepts; skip them on macOS.
-    if OS.linux?
-      if File.exist?("adele-gtk.desktop")
-        inreplace "adele-gtk.desktop", %r{^Exec=.*$}, "Exec=#{opt_bin}/adele-gtk"
-        (share/"applications").install "adele-gtk.desktop"
-      end
-      if File.exist?("assets/adele.png")
-        (share/"icons/hicolor/512x512/apps").install "assets/adele.png" => "adele-gtk.png"
-      end
+    if File.exist?("adele-gtk.desktop")
+      inreplace "adele-gtk.desktop", /^Exec=.*$/, "Exec=#{opt_bin}/adele-gtk"
+      (share/"applications").install "adele-gtk.desktop"
     end
+    return unless File.exist?("assets/adele.png")
+
+    (share/"icons/hicolor/512x512/apps").install "assets/adele.png" => "adele-gtk.png"
   end
 
   def caveats
-    if OS.mac?
-      <<~EOS
-        Launch with: adele-gtk
+    <<~EOS
+      Launch with: adele-gtk
+      Needs a running adelie-daemon (D-Bus / WebSocket transport).
 
-        Built without WebKitGTK 6.0 / D-Bus (unavailable on macOS): the UI uses the
-        Label-based fallback view and connects to the daemon over WebSocket only.
-        Point it at a running adelie-daemon with --ws-url (or ADELIE_GTK_WS_URL).
-      EOS
-    else
-      <<~EOS
-        Launch with: adele-gtk
-        Needs a running adelie-daemon (D-Bus / WebSocket transport).
-
-        If `brew install webkitgtk` is unavailable on your distro, install the
-        system WebKitGTK 6.0 dev package instead (e.g. webkitgtk-6.0 on Arch,
-        libwebkitgtk-6.0-dev on Debian/Ubuntu) and re-run the build.
-      EOS
-    end
+      If `brew install webkitgtk` is unavailable on your distro, install the
+      system WebKitGTK 6.0 dev package instead (e.g. webkitgtk-6.0 on Arch,
+      libwebkitgtk-6.0-dev on Debian/Ubuntu) and re-run the build.
+    EOS
   end
 
   test do
