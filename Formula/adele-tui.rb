@@ -32,10 +32,22 @@ class AdeleTui < Formula
 
   depends_on "cmake" => :build # aws-lc-rs (rustls crypto provider) builds via cmake
   depends_on "rust" => :build
-  # Silero VAD reaches ort (ONNX Runtime) via adele-voice-vad-silero. `ort` 2.0-rc
-  # publishes no prebuilt for x86_64-apple-darwin, so link Homebrew's copy rather
-  # than let the build script try to download one (see ENV in `install`).
-  depends_on "onnxruntime"
+  # Silero VAD and Kokoro TTS reach ort (ONNX Runtime) via the voice module.
+  # Homebrew's build sandbox blocks ort-sys from downloading its own prebuilt, so
+  # the build links Homebrew's copy instead (see ENV in `install`).
+  #
+  # Intel macOS is the exception, and needs it nowhere: adele-tui declines both
+  # ONNX backends on x86_64-apple-darwin, because `ort` 2.0-rc publishes no
+  # prebuilt for that target (adelie-ai/adele-tui#172). Nothing there resolves
+  # `ort`, so requiring the library would install it to be ignored.
+  on_macos do
+    on_arm do
+      depends_on "onnxruntime"
+    end
+  end
+  on_linux do
+    depends_on "onnxruntime"
+  end
 
   # The sibling checkouts, staged beside the source in `install`. Kept in step
   # with the `path = "../…"` deps in adele-tui's Cargo.toml — a new sibling dep
@@ -73,11 +85,19 @@ class AdeleTui < Formula
 
     SIBLINGS.each { |repo| resource(repo).stage(buildpath/repo) }
 
-    # Point `ort` at Homebrew's onnxruntime instead of a (nonexistent) prebuilt
-    # download. Homebrew ships the dynamic library only, hence the dynamic-link
-    # preference; both vars are read by ort-sys's build script.
-    ENV["ORT_LIB_LOCATION"] = formula_opt_lib("onnxruntime").to_s
-    ENV["ORT_PREFER_DYNAMIC_LINK"] = "1"
+    # Point `ort` at Homebrew's onnxruntime instead of letting its build script
+    # fetch a prebuilt, which the sandbox forbids. Homebrew ships the dynamic
+    # library only, hence the dynamic-link preference; both vars are read by
+    # ort-sys's build script.
+    #
+    # Skipped on Intel macOS, which resolves no `ort` to configure and, per the
+    # dependency block above, has no onnxruntime formula to point at.
+    if OS.mac? && Hardware::CPU.intel?
+      odebug "Intel macOS: no ort in the graph, leaving ORT_* unset"
+    else
+      ENV["ORT_LIB_LOCATION"] = formula_opt_lib("onnxruntime").to_s
+      ENV["ORT_PREFER_DYNAMIC_LINK"] = "1"
+    end
 
     cd src do
       # Not --locked: the committed lockfile was resolved against the
@@ -94,8 +114,13 @@ class AdeleTui < Formula
       The client talks to a running adelie-daemon over its WebSocket/UDS (or, on
       Linux, D-Bus) transport. Install and start `adelie-daemon` separately.
 
-      Voice input loads ONNX Runtime at runtime; the `onnxruntime` dependency
-      installed alongside this formula provides it.
+      In-app voice input loads ONNX Runtime at runtime; the `onnxruntime`
+      dependency installed alongside this formula provides it.
+
+      On an Intel Mac there is no in-app voice input: its speech endpointer
+      needs ONNX Runtime, which publishes no build for that architecture. Reply
+      playback works, and dictation still works through a running voice daemon.
+      Apple Silicon and Linux are unaffected.
     EOS
   end
 
